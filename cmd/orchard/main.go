@@ -36,6 +36,9 @@ func runWithServer(args []string, stdout io.Writer, stderr io.Writer, serve serv
 
 		return 0
 
+	case "worker-run":
+		return runWorker(args[1:], stdout, stderr)
+
 	default:
 		fmt.Fprintln(stderr, "unknown command:", args[0])
 		return 2

@@ -59,7 +59,7 @@ DoD:
 - [x] Requests are validated, domain errors map to appropriate HTTP status codes, and handler tests pass.
 - [x] A manual curl lifecycle demonstrated capacity exhaustion and reuse after finish.
 
-### C4 — Run one assigned job on one Mac (active)
+### C4 — Run one assigned job on one Mac (complete)
 
 User story: as a local worker operator, I can run a scheduled job and see its terminal status and command output.
 
@@ -68,12 +68,12 @@ DoD:
 - [x] Local executor runs a command with context and captures stdout, stderr, and exit code.
 - [x] Worker HTTP client can fetch job/assignment and report completion; runner checks identity/status and reports success/failure.
 - [x] `worker-run <worker-id> <job-id>` is wired into the CLI, with argument tests.
-- [ ] On the developer Mac, run the full suite (`go test ./...` and `go test -race ./...`) and build the binary.
-- [ ] Manually register → submit → **schedule** → `worker-run` → inspect a succeeded job and released capacity.
-- [ ] Manually run a failing command and verify `failed`, nonzero CLI exit, and released capacity.
-- [ ] Review and commit the CLI changes, then mark C4 complete.
+- [x] On the developer Mac, run the full suite (`go test ./...` and `go test -race ./...`) and build the binary.
+- [x] Manually register → submit → **schedule** → `worker-run` → inspect a succeeded job and released capacity.
+- [x] Manually run a failing command and verify `failed`, nonzero CLI exit, and released capacity.
+- [x] Review and commit the CLI changes, then mark C4 complete.
 
-### C5 — Autonomous worker and safe dispatch
+### C5 — Autonomous worker and safe dispatch (active)
 
 User story: as an operator, I start a worker once; it finds and executes eligible jobs without a job ID or manual schedule call.
 
@@ -122,11 +122,11 @@ DoD:
 
 ## Current progress
 
-**Status:** C0–C3 complete. C4 is partially implemented; C5–C8 have not started. The most recent functional code commit in this snapshot is `9249c5c` (`feat: add assigned job runner`). `cmd/orchard/main.go` is modified and `cmd/orchard/worker.go` plus `cmd/orchard/worker_test.go` are untracked; these C4 CLI changes are not committed. Re-check `git status` before relying on this snapshot.
+**Status:** C0–C4 complete. C5 is active but has not started; C6–C8 have not started. The one-shot `worker-run` CLI changes were reviewed and committed with the C4 completion update.
 
-**Verified so far:** domain, store, scheduler, service, HTTP handler, executor, runner, and CLI-focused tests passed during development. The manual HTTP lifecycle of register/submit/schedule/finish and capacity reuse was demonstrated. In the most recent manual CLI attempt, `worker-run worker1 job1` returned `404 Not Found` because `job1` had been submitted but **not scheduled**; that is expected, not a successful execution. The full suite must still be run on the developer Mac for C4; sandboxed test environments may be unable to open `httptest` sockets.
+**Verified so far:** `go test ./...`, `go test -race ./...`, and `go build -o bin/orchard ./cmd/orchard` passed on the developer Mac. A localhost manual lifecycle registered one worker, submitted and scheduled a job, ran `worker-run`, observed `hello orchard` on stdout and `succeeded` through the API, then scheduled another job after capacity was released. A command exiting with code 7 produced a CLI exit code of 1, reported `failed`, and released capacity so a third job could be scheduled and completed. Scheduling while capacity was reserved returned `409` in both paths. The earlier unscheduled-job `404` remains expected behavior.
 
-**Next action:** with the server running, call `POST /v1/jobs/job1/schedule` (or create fresh IDs if the server restarted), then run `./bin/orchard worker-run worker1 job1` and inspect `GET /v1/jobs/job1`. Repeat with a failing command; run the full tests, review the current CLI diff, and commit if correct. Do not begin C5 or claim cross-Mac operation before C4 is closed.
+**Next action:** begin C5 by writing down the dispatch protocol and ownership rules: decide whether the server schedules pending jobs during a worker poll, define an atomic claim with a unique attempt/lease token, and specify how expiry and recovery prevent duplicate execution or jobs stuck `running`. Then implement the smallest local polling flow with focused concurrency tests.
 
 **Known limitations:** hard-coded localhost address; manual scheduling and one-job worker invocation; in-memory state; no job output stored by the server; no worker authentication/authorization; no exclusive claim/lease; no actual CPU/memory limits; no network deployment. These are future checkpoints, not completed features.
 
@@ -135,3 +135,4 @@ DoD:
 | Date | Change / evidence | Result / next action |
 | --- | --- | --- |
 | 2026-11-21 | Reconciled roadmap against repository history and working tree. Existing focused tests and prior manual curl lifecycle are the evidence for C0–C3. | C4 remains open pending a scheduled-job CLI smoke test, a failure-path smoke test, local full-suite verification, and commit. |
+| 2026-11-21 | Completed C4: full and race suites plus binary build passed. Local server/CLI smoke checks showed success output and status, failed status with CLI exit 1 for command exit 7, `409` at full capacity, and scheduling after capacity release in both paths. Reviewed and committed the CLI wiring and docs. | C4 closed. Start C5 with dispatch, claim ownership, and lease/recovery design before implementing worker polling. |
