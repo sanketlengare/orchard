@@ -38,24 +38,30 @@ func Assign(workers []*worker.Worker, candidate *job.Job) (*worker.Worker, error
 		return nil, ErrJobNotPending
 	}
 
-	resources := candidate.Resources()
-
-	selectedWorker, err := Select(workers, resources)
+	selectedWorker, err := Select(workers, candidate.Resources())
 	if err != nil {
 		return nil, err
 	}
 
-	if err := selectedWorker.Reserve(resources); err != nil {
+	if err := reserveAndStart(selectedWorker, candidate); err != nil {
 		return nil, err
+	}
+
+	return selectedWorker, nil
+}
+
+func reserveAndStart(selectedWorker *worker.Worker, candidate *job.Job) error {
+	resources := candidate.Resources()
+	if err := selectedWorker.Reserve(resources); err != nil {
+		return err
 	}
 
 	if err := candidate.TransitionTo(job.StatusRunning); err != nil {
 		releaseErr := selectedWorker.Release(resources)
-		return nil, errors.Join(err, releaseErr)
+		return errors.Join(err, releaseErr)
 	}
 
-	return selectedWorker, nil
-
+	return nil
 }
 
 func Finish(assignedWorker *worker.Worker, candidate *job.Job, finalStatus job.Status) error {

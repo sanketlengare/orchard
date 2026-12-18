@@ -79,10 +79,10 @@ User story: as an operator, I start a worker once; it finds and executes eligibl
 
 DoD:
 
-- [ ] Define the dispatch protocol and ownership rules: who schedules, how a worker claims work, and how duplicate execution is prevented.
+- [x] Define the dispatch protocol and ownership rules: who schedules, how a worker claims work, and how duplicate execution is prevented.
 - [ ] Implement worker registration/startup, configurable polling or long-polling, and graceful shutdown on one Mac.
 - [ ] Make claim/lease operations atomic; define lease expiry/reclaim and behavior after worker loss so jobs do not remain `running` forever.
-- [ ] Show with two local worker processes that one job executes at most once and another worker can make progress.
+- [ ] Show with two healthy local worker processes that one job executes at most once and another worker can make progress; lost-worker retries may repeat command side effects.
 - [ ] Add focused concurrency and failure tests for claim, lease, and recovery behavior.
 
 ### C6 — Durable state and observable results
@@ -122,11 +122,13 @@ DoD:
 
 ## Current progress
 
-**Status:** C0–C4 complete. C5 is active but has not started; C6–C8 have not started. The one-shot `worker-run` CLI changes were reviewed and committed with the C4 completion update.
+**Status:** C0–C4 complete. C5's protocol is documented, and the service-level atomic claim is implemented and tested. Lease lifecycle, attempt-checked completion, HTTP integration, and autonomous workers are pending. C6–C8 have not started.
 
 **Verified so far:** `go test ./...`, `go test -race ./...`, and `go build -o bin/orchard ./cmd/orchard` passed on the developer Mac. A localhost manual lifecycle registered one worker, submitted and scheduled a job, ran `worker-run`, observed `hello orchard` on stdout and `succeeded` through the API, then scheduled another job after capacity was released. A command exiting with code 7 produced a CLI exit code of 1, reported `failed`, and released capacity so a third job could be scheduled and completed. Scheduling while capacity was reserved returned `409` in both paths. The earlier unscheduled-job `404` remains expected behavior.
 
-**Next action:** begin C5 by writing down the dispatch protocol and ownership rules: decide whether the server schedules pending jobs during a worker poll, define an atomic claim with a unique attempt/lease token, and specify how expiry and recovery prevent duplicate execution or jobs stuck `running`. Then implement the smallest local polling flow with focused concurrency tests.
+**C5 verification:** `go test -race ./...` passed on the developer Mac. Tests cover one winner for two concurrent claims, the winner's reservation and attempt record, rejection through the legacy lookup and finish methods, preservation of existing state after a rejected claim, and reservation rollback after a failed job transition.
+
+**Next action:** implement lease renewal, expiry recovery, and attempt-checked completion in the service. Use the service clock to test expiry and stale attempts, then wire the HTTP endpoints and worker loop.
 
 **Known limitations:** hard-coded localhost address; manual scheduling and one-job worker invocation; in-memory state; no job output stored by the server; no worker authentication/authorization; no exclusive claim/lease; no actual CPU/memory limits; no network deployment. These are future checkpoints, not completed features.
 
@@ -136,3 +138,5 @@ DoD:
 | --- | --- | --- |
 | 2026-11-21 | Reconciled roadmap against repository history and working tree. Existing focused tests and prior manual curl lifecycle are the evidence for C0–C3. | C4 remains open pending a scheduled-job CLI smoke test, a failure-path smoke test, local full-suite verification, and commit. |
 | 2026-11-21 | Completed C4: full and race suites plus binary build passed. Local server/CLI smoke checks showed success output and status, failed status with CLI exit 1 for command exit 7, `409` at full capacity, and scheduling after capacity release in both paths. Reviewed and committed the CLI wiring and docs. | C4 closed. Start C5 with dispatch, claim ownership, and lease/recovery design before implementing worker polling. |
+| 2026-11-21 | Documented the C5 worker-pull protocol, attempt ownership, HTTP contract, lease renewal/expiry, bounded recovery, and the limit of at-least-once execution after uncertain worker loss. Reviewed it against the current service, handler, runner, and job status rules; no runtime code or tests changed. | C5 protocol DoD checked. Implement atomic service claim and focused concurrency/rollback tests next; all remaining C5 DoD items stay open. |
+| 2026-12-18 | Implemented atomic service claims and isolated them from the manual runner. The full race suite passed with tests for concurrent claims, rejected claims, and reservation rollback. | The claim subpart is verified. Implement lease renewal, expiry recovery, and attempt-checked completion next. |

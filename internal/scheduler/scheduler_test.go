@@ -26,6 +26,26 @@ func mustJob(t *testing.T, id string, command []string, resources job.ResourceRe
 	return j
 }
 
+func TestReserveAndStartRollsBackOnTransitionFailure(t *testing.T) {
+	capacity := worker.Capacity{CPUCores: 2, MemoryMiB: 512}
+	w := mustWorker(t, "worker1", capacity)
+	j := mustJob(t, "job1", []string{"echo", "hello"}, job.ResourceRequest(capacity))
+	// Model the job status changing after Assign's initial pending check.
+	if err := j.TransitionTo(job.StatusRunning); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := reserveAndStart(w, j); !errors.Is(err, job.ErrInvalidTransition) {
+		t.Fatalf("start error = %v, want invalid transition", err)
+	}
+	if got := w.AvailableCapacity(); got != capacity {
+		t.Errorf("capacity after rollback = %+v, want %+v", got, capacity)
+	}
+	if got := j.Status(); got != job.StatusRunning {
+		t.Errorf("status after rollback = %v, want %v", got, job.StatusRunning)
+	}
+}
+
 func TestSelect(t *testing.T) {
 	tests := []struct {
 		name      string

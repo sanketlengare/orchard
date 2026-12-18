@@ -3,6 +3,7 @@ package controlplane
 import (
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/sanketlengare/orchard/internal/job"
 	"github.com/sanketlengare/orchard/internal/scheduler"
@@ -29,7 +30,8 @@ type Service struct {
 	mu          sync.RWMutex
 	jobStore    JobStore
 	workerStore WorkerStore
-	assignments map[string]string
+	assignments map[string]Attempt
+	now         func() time.Time
 }
 
 func NewService(jobStore JobStore, workerStore WorkerStore) (*Service, error) {
@@ -44,7 +46,8 @@ func NewService(jobStore JobStore, workerStore WorkerStore) (*Service, error) {
 	return &Service{
 		jobStore:    jobStore,
 		workerStore: workerStore,
-		assignments: make(map[string]string),
+		assignments: make(map[string]Attempt),
+		now:         time.Now,
 	}, nil
 }
 
@@ -102,7 +105,7 @@ func (s *Service) ScheduleJob(jobID string) (*worker.Worker, error) {
 		return nil, aErr
 	}
 
-	s.assignments[jobID] = assignedWorker.ID()
+	s.assignments[jobID] = Attempt{JobID: jobID, WorkerID: assignedWorker.ID()}
 
 	return assignedWorker, nil
 }
@@ -111,13 +114,13 @@ func (s *Service) AssignedWorker(jobID string) (*worker.Worker, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	if _, ok := s.assignments[jobID]; !ok {
+	attempt, ok := s.assignments[jobID]
+	// Only manual assignments can be handed out to the C4 runner.
+	if !ok || attempt.ID != "" {
 		return nil, ErrAssignmentNotFound
 	}
 
-	workerID := s.assignments[jobID]
-
-	w, err := s.workerStore.Get(workerID)
+	w, err := s.workerStore.Get(attempt.WorkerID)
 
 	if err != nil {
 		return nil, err
@@ -135,12 +138,12 @@ func (s *Service) FinishJob(jobID string, finalStatus job.Status) error {
 		return err
 	}
 
-	workerID, ok := s.assignments[jobID]
-	if !ok {
+	attempt, ok := s.assignments[jobID]
+	if !ok || attempt.ID != "" {
 		return ErrAssignmentNotFound
 	}
 
-	assignedWorker, err := s.workerStore.Get(workerID)
+	assignedWorker, err := s.workerStore.Get(attempt.WorkerID)
 	if err != nil {
 		return err
 	}

@@ -64,14 +64,15 @@ The policy is deliberately simple first-fit. Selection strategy can change later
 
 ## Orchestration: `internal/controlplane`
 
-`Service` receives a `JobStore` and `WorkerStore` interface. It also owns an in-memory `assignments map[string]string` (`jobID → workerID`) and a lock for multi-step operations.
+`Service` receives a `JobStore` and `WorkerStore` interface. It also owns an in-memory `assignments map[string]Attempt` keyed by job ID and a lock for multi-step operations. Manual assignments have an empty attempt ID.
 
 - `SubmitJob`: call `job.New`, then store `Create`.
 - `RegisterWorker`: call `worker.New`, then store `Register`.
 - `GetJob`: retrieve from the job store.
 - `ScheduleJob`: lock the service, retrieve the job and sorted workers, call `scheduler.Assign`, then record the assignment. A no-fit or non-pending error leaves no new assignment.
-- `AssignedWorker`: read-lock the assignment map, resolve the worker ID through the worker store, and return that worker.
-- `FinishJob`: lock the service, retrieve job/assignment/worker, call `scheduler.Finish`, and delete the assignment **only after** successful finish.
+- `ClaimJob`: lock the service, select a pending job for the requesting worker, call `scheduler.Assign` with that worker, and record the attempt ID and deadline. The method returns the command and resources for that attempt. It is currently used by service tests.
+- `AssignedWorker`: read-lock the assignment map, resolve the worker ID for a manual assignment through the worker store, and return that worker.
+- `FinishJob`: lock the service, retrieve the job, manual assignment, and worker, call `scheduler.Finish`, and delete the assignment **only after** successful finish.
 
 The service lock protects coordination across the assignment map, job state, and worker capacity. The lower-level job/worker/store locks protect their own state. In-process locks do not give cross-process transactions or persistence; those are future design work.
 
@@ -155,3 +156,28 @@ The schedule call is mandatory in this version. If the job is only pending, `GET
 Each package has focused `_test.go` files. Model tests check validation and transitions; scheduler/service tests check resource and assignment invariants; HTTP tests check JSON and status mappings; client tests use an HTTP test server; executor tests check process results; runner tests inject fake HTTP/executor dependencies; CLI tests inject output writers and a server function. Run `go test ./...` and `go test -race ./...` locally. A sandbox that forbids local socket listeners may prevent `httptest.NewServer` client tests from running even when the code compiles.
 
 The code does **not** yet provide automatic scheduling, worker polling, exclusive claims, retries, worker heartbeats, durable history, server-side stdout/stderr, LAN connectivity, authentication, or true resource isolation. These are explicit roadmap checkpoints, not hidden capabilities.
+
+## C5 dispatch protocol
+
+The service implements the atomic claim. The HTTP contract, worker polling, lease renewal, expiry recovery, and attempt-checked completion are planned.
+
+C5 uses **worker pull**. A running worker registers its ID and capacity, then asks the server for one job at a time. The server chooses the first pending job (sorted by job ID) that fits that worker's available capacity. A worker ID names a logical capacity pool; two local processes using the same ID share that pool. Re-registering an existing ID with the same total capacity will succeed, while changing its total capacity will conflict. This startup behavior is a planned change to today's duplicate-ID rejection.
+
+The server owns scheduling and claim state. An active attempt contains `job_id`, `worker_id`, a unique opaque `attempt_id`, and a server-set `lease_expires_at`. The attempt ID is an ownership generation, not authentication; C7 must still authenticate callers before LAN access. A job has at most one active attempt. All claim, renewal, finish, and expiry decisions happen under the control-plane service lock, including worker capacity updates. A failed multi-step operation must roll back its reservation and status change.
+
+Planned localhost HTTP contract:
+
+| Request | Result |
+| --- | --- |
+| `POST /v1/workers` with ID and capacity | `201` for a new worker, `200` for the same ID and capacity, `409` for a capacity conflict. |
+| `POST /v1/workers/{id}/claims` with optional `{"job_id":"..."}` | `200` with job ID, command, resources, `attempt_id`, and `lease_expires_at`; `204` when no eligible job exists for an unfiltered claim; `409` when a requested job cannot be claimed. The optional ID keeps `worker-run` usable as an explicit one-job tool. |
+| `POST /v1/jobs/{id}/lease` with `attempt_id` | Extend a matching, unexpired attempt and return its new deadline; return `409` for a stale or expired attempt. |
+| `POST /v1/jobs/{id}/finish` with `attempt_id` and `status` (`succeeded` or `failed`) | Accept only the matching, unexpired attempt; make the job terminal, release capacity once, and remove the active attempt. Reject a stale or repeated completion with `409` without changing state. |
+
+The claim response supplies the command directly, so the worker need not fetch an assignment and job in separate requests. A claim atomically selects a pending job, reserves its resources, creates the attempt, and moves it to `running`. A completed command reports `succeeded` only on exit code zero; other exits report `failed`. An idle worker polls again after a configurable interval. For the initial local implementation, use a 30-second lease and renew it every 10 seconds while a command runs; a failed renewal cancels the command and stops that attempt. On Ctrl+C, the worker stops claiming, cancels an active command, and tries to report `failed` while it still owns the lease; if reporting fails, lease expiry handles recovery. These durations are implementation defaults, not command time limits.
+
+A periodic server sweep, and the start of each claim operation, reclaim attempts whose deadline has passed. Reclaim invalidates the old attempt ID and releases its capacity exactly once. If fewer than three attempts have been started, it makes the job pending for another claim; after the third expired attempt, it marks the job failed. Command failures remain terminal and are not retried. Requeue is a dedicated recovery operation that checks the active attempt and updates job status, capacity, and ownership together. It deliberately extends the current state model: ordinary `TransitionTo` must not gain an unrestricted `running → pending` path. Inject a clock into the service so boundary tests can advance time without sleeping.
+
+Normal concurrent claims cannot execute the same attempt twice. Lease recovery provides **at-least-once execution** when a worker disappears: if its command ran but renewal or completion was lost, a later worker may repeat external side effects. Attempt IDs fence stale renewals and completions, but cannot undo an OS command. The two-worker C5 smoke test must show one execution when both workers are healthy; it does not prove exactly-once execution across uncertain failures. C5 recovery covers worker loss while the server remains running. Server restart recovery and durable attempt history belong to C6.
+
+The existing manual `POST /v1/jobs/{id}/schedule` path must be retired when claim dispatch is enabled, so it cannot put a job into `running` without a claim. `GET /v1/jobs/{id}/assignment` may remain read-only but must not expose the attempt ID. The current status-only finish request must require an attempt ID. Update the one-shot runner, handler tests, and operator examples as these changes are implemented; until then the existing C4 flow remains the only working path.
